@@ -1,0 +1,7 @@
+{
+  "number": 17,
+  "repository": "synthetic/identity-controller",
+  "files": ["controller/registration.py", "tests/test_registration.py"],
+  "diff_summary": "Adds validation that the requested trust domain matches the workload environment.",
+  "build": {"status": "failed", "failed_step": "unit tests", "summary": "One registration fixture uses the wrong trust domain."}
+}

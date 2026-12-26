@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+*.db
+*.db-*
+*.sqlite*
+results.local.json
+*.egg-info/
+.demo-state/
