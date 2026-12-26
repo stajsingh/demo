@@ -43,8 +43,11 @@ if ! curl --silent --fail http://127.0.0.1:11434/api/version >/dev/null; then
   done
 fi
 
-"$ollama_bin" pull qwen3:1.7b
-"$ollama_bin" pull nomic-embed-text
+models=("${DEMO_EMBED_MODEL:-nomic-embed-text}")
+if [ "${DEMO_PROVIDER:-ollama}" = "ollama" ]; then models+=("${DEMO_MODEL:-qwen3:1.7b}"); fi
+for model in "${models[@]}"; do
+  if ! "$ollama_bin" show "$model" >/dev/null 2>&1; then "$ollama_bin" pull "$model"; fi
+done
 echo 'Open http://127.0.0.1:8001 to use the agent.'
 .venv/bin/python -m agentlab.live_demo &
 app_pid=$!

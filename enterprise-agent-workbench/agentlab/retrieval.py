@@ -43,6 +43,7 @@ class Retriever:
         self.embeddings = embeddings
         path = path or Path(__file__).parents[1] / "data" / "knowledge.json"
         self.chunks = [Chunk(**row) for row in json.loads(path.read_text())]
+        self.indexes = {}
         for chunk in self.chunks:
             require_safe(chunk.text)
 
@@ -51,10 +52,14 @@ class Retriever:
         visible = [c for c in self.chunks if allowed(principal, c.tenant, c.roles)]
         if not visible:
             return []
-        matrix = np.asarray(self.embeddings.embed_documents([c.text for c in visible]), dtype="float32")
-        faiss.normalize_L2(matrix)
-        index = faiss.IndexFlatIP(matrix.shape[1])
-        index.add(matrix)
+        key = tuple(c.id for c in visible)
+        if key not in self.indexes:
+            matrix = np.asarray(self.embeddings.embed_documents([c.text for c in visible]), dtype="float32")
+            faiss.normalize_L2(matrix)
+            index = faiss.IndexFlatIP(matrix.shape[1])
+            index.add(matrix)
+            self.indexes[key] = index
+        index = self.indexes[key]
         query = np.asarray([self.embeddings.embed_query(question)], dtype="float32")
         faiss.normalize_L2(query)
         scores, ids = index.search(query, min(limit, len(visible)))

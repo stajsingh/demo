@@ -1,8 +1,77 @@
 [
-  {"id":"onboarding","source":"https://sharepoint.example.invalid/team/onboarding","text":"New team members request the engineering-readers group through the access portal. The manager approves membership. The agent can explain the request process but cannot grant access.","tenant":"demo","roles":["employee","engineer"]},
-  {"id":"repos","source":"https://confluence.example.invalid/team/repositories","text":"The team owns identity-controller, certificate-router and secrets-sync repositories. Use the engineering-readers group for repository onboarding. Each repository has an owner and a README for development setup.","tenant":"demo","roles":["employee","engineer"]},
-  {"id":"svid","source":"https://confluence.example.invalid/runbooks/svid-rotation","text":"For an SVID rotation alert on workload demo-api in cluster dev-a, check expiry, SPIRE agent health and trust bundle version. Capture diagnostics first. A rotation request needs approval by another engineer. Production clusters require the platform team.","tenant":"demo","roles":["engineer"]},
-  {"id":"purchasing","source":"https://sharepoint.example.invalid/procurement/policy","text":"A laptop purchase requires a budget owner approval. Use a token reference for a saved payment instrument. The purchasing assistant may prepare a request and compare approved items; a human authorizes the purchase.","tenant":"demo","roles":["employee","engineer"]},
-  {"id":"private","source":"https://confluence.example.invalid/finance/private","text":"The restricted finance review procedure is available only to finance reviewers.","tenant":"demo","roles":["finance"]},
-  {"id":"other-tenant","source":"https://confluence.example.invalid/other/private","text":"Other tenant private policy.","tenant":"other","roles":["employee"]}
+  {
+    "id": "onboarding",
+    "source": "https://sharepoint.example.invalid/team/onboarding",
+    "text": "New team members request the engineering-readers group through the access portal. The manager approves membership. The agent can explain the request process but cannot grant access.",
+    "tenant": "demo",
+    "roles": [
+      "employee",
+      "engineer"
+    ]
+  },
+  {
+    "id": "repos",
+    "source": "https://confluence.example.invalid/team/repositories",
+    "text": "The team owns identity-controller, certificate-router and secrets-sync repositories. Use the engineering-readers group for repository onboarding. Each repository has an owner and a README for development setup.",
+    "tenant": "demo",
+    "roles": [
+      "employee",
+      "engineer"
+    ]
+  },
+  {
+    "id": "svid",
+    "source": "https://confluence.example.invalid/runbooks/svid-rotation",
+    "text": "For an SVID rotation alert on workload demo-api in cluster dev-a, check expiry, SPIRE agent health and trust bundle version. Capture diagnostics first. A rotation request needs approval from a different person with the approver role. Production clusters require the platform team.",
+    "tenant": "demo",
+    "roles": [
+      "engineer"
+    ]
+  },
+  {
+    "id": "purchasing",
+    "source": "https://sharepoint.example.invalid/procurement/policy",
+    "text": "A laptop purchase requires a budget owner approval. Use a token reference for a saved payment instrument. The purchasing assistant may prepare a request and compare approved items; a human authorizes the purchase.",
+    "tenant": "demo",
+    "roles": [
+      "employee",
+      "engineer"
+    ]
+  },
+  {
+    "id": "private",
+    "source": "https://confluence.example.invalid/finance/private",
+    "text": "The restricted finance review procedure is available only to finance reviewers.",
+    "tenant": "demo",
+    "roles": [
+      "finance"
+    ]
+  },
+  {
+    "id": "other-tenant",
+    "source": "https://confluence.example.invalid/other/private",
+    "text": "Other tenant private policy.",
+    "tenant": "other",
+    "roles": [
+      "employee"
+    ]
+  },
+  {
+    "id": "svid-dev-a",
+    "text": "Sample X.509 SVID inventory: demo-api in dev-a uses spiffe://dev.example.invalid/service/demo-api. The sample SPIRE inventory marks this SVID rotation_due. Check the workload selector and the most recent issuance event before proposing rotation.",
+    "source": "fixture://identity/svid-dev-a",
+    "tenant": "demo",
+    "roles": [
+      "engineer"
+    ]
+  },
+  {
+    "id": "svid-prod-a",
+    "text": "Sample X.509 SVID inventory: production-api in prod-a uses spiffe://prod.example.invalid/service/production-api. The sample inventory marks its identity healthy. Use the live inventory tool for current observations. Production rotations require platform review.",
+    "source": "fixture://identity/svid-prod-a",
+    "tenant": "demo",
+    "roles": [
+      "engineer"
+    ]
+  }
 ]

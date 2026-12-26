@@ -73,3 +73,14 @@ The implementation uses original code and synthetic data. The supplied [Persiste
 - [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
 - [LangSmith trace privacy](https://docs.langchain.com/langsmith/mask-inputs-outputs)
 - [Vault Transit](https://developer.hashicorp.com/vault/docs/secrets/transit)
+
+## Demonstrate a live SVID investigation
+
+1. Open the local page as Jordan. Create a project named **GKE identity**. Send `Remember for this project: The sample cluster is dev-a.` Start a new chat in the same project and ask `What is my project context?` The project note is scoped to the selected profile. Edit or clear it in the Project memory panel. Reopen a prior chat from the Conversation menu.
+2. From the project directory run `.venv/bin/python scripts/send-svid-event.py`. The loopback webhook authenticates the sender, validates the synthetic workload and stores the observation in SQLite. Repeat deliveries with the same event ID and payload are idempotent. Ask Jordan to look up the current certificate status for demo-api and expand the lookup tool result.
+3. Ask Jordan to propose a rotation for demo-api. Switch to Sam and approve the matching ID. Return to Jordan’s conversation and ask **Has the request been approved?** The answer reads the current change register. It can also look up the full request ID. Approval records a decision locally. Issuance at a CA is simulated.
+4. Ask about SVID rotation diagnostics. Nomic embeddings and an in-process FAISS index retrieve synthetic inventory and runbooks visible to the profile. Indexes are cached per permitted set of documents. The live observation and approval register supply operational state.
+
+For an optional OpenAI API model, install `langchain-openai>=1,<2` in the virtual environment. Configure `OPENAI_API_KEY` outside the repository, stop the existing server, then run `DEMO_PROVIDER=openai DEMO_MODEL=gpt-5-mini bash scripts/start-demo.sh`. This sends chat context to the API; embeddings stay local. The default uses Ollama for both. A ChatGPT desktop sign-in and an API credential are separate.
+
+This is a single-user, loopback demonstration with selectable synthetic identities. Keep it local. The webhook credential is created in the ignored state directory with owner-only permissions, or you can supply DEMO_HOOK_TOKEN. Model status summaries are snapshots at the time of each turn. Real deployments need verified user sessions, tenant-aware event publishers, managed secret storage and an execution service.

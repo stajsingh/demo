@@ -14,7 +14,7 @@
     main { max-width: 1280px; margin: 26px auto; padding: 0 24px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; }
     .panel { background: white; border: 1px solid #d8e0e3; border-radius: 12px; overflow: hidden; }
     .chat { display: flex; flex-direction: column; min-height: 720px; }
-    .toolbar { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid #e3e9eb; }
+    .toolbar { flex-wrap: wrap; display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid #e3e9eb; }
     label { font-size: 13px; font-weight: 600; }
     select, button, textarea { font: inherit; }
     select { padding: 8px; border: 1px solid #c9d3d8; border-radius: 6px; background: white; max-width: 230px; }
@@ -60,6 +60,9 @@
           <option value="employee">Alex · employee</option>
           <option value="approver">Sam · approver</option>
         </select>
+        <label for="project">Project</label><select id="project"></select>
+        <button id="new-project" type="button">New project</button>
+        <label for="sessions">Conversation</label><select id="sessions"></select>
         <button id="new-chat" type="button">New chat</button>
       </div>
       <div id="conversation">
@@ -72,11 +75,12 @@
           </div>
         </div>
       </div>
-      <form id="chat-form"><textarea id="question" aria-label="Your question" placeholder="Ask a question…" required></textarea><button class="primary" id="send">Send</button></form>
+      <form id="chat-form"><textarea id="question" aria-label="Your question" placeholder="Ask a question, or type Remember for this project: …" required></textarea><button class="primary" id="send">Send</button></form>
       <p class="muted" id="status" aria-live="polite"></p>
     </section>
     <aside>
-      <section class="panel"><h2>Retrieved sources</h2><div id="sources" class="muted">Source passages appear after a question.</div></section>
+      <section class="panel"><h2>Reference passages</h2><div id="sources" class="muted">Source passages appear after a question.</div></section>
+      <section class="panel"><h2>Project memory</h2><label for="note">Context to remember across chats in this project</label><textarea id="note" maxlength="600" style="width:100%"></textarea><button id="save-note">Save note</button></section>
       <section class="panel"><h2>Persistent preference</h2><p class="muted" id="memory">Loading…</p></section>
       <section class="panel"><h2>Change requests</h2><p class="muted">External actions are simulated. Switch to Sam to approve another profile's request.</p><div id="requests"></div></section>
     </aside>
@@ -87,8 +91,15 @@
     const transcript = document.getElementById("conversation");
     const statusLine = document.getElementById("status");
     const question = document.getElementById("question");
+    const projectSelect = document.getElementById("project");
+    const sessions = document.getElementById("sessions");
+    const welcome = transcript.innerHTML;
+    let project = localStorage.getItem("project-" + profile.value) || "General";
+    function threadKey() {
+      return "agent-thread-" + profile.value + (project === "General" ? "" : "-" + project);
+    }
     function savedThread() {
-      const key = "agent-thread-" + profile.value;
+      const key = threadKey();
       let value = localStorage.getItem(key);
       if (!value) {
         value = crypto.randomUUID();
@@ -137,11 +148,13 @@
         block.append(name, text);
         container.append(block);
       }
-      if (!sources.length) container.textContent = "No permitted source matched this question.";
+      if (!sources.length) container.textContent = "No reference documents used for this turn.";
     }
 
     async function refreshRequests() {
+      const version = viewRevision;
       const data = await request("/api/requests?profile=" + profile.value);
+      if(version !== viewRevision) return;
       document.getElementById("memory").textContent = data.response_style + " · retained across chats for this profile";
       const container = document.getElementById("requests");
       container.replaceChildren();
@@ -149,9 +162,9 @@
         const block = document.createElement("div");
         block.className = "request";
         const text = document.createElement("div");
-        text.textContent = item.action.kind + " · " + item.status + "\nRequested by " + item.requester;
+        text.textContent = (item.action.workload || item.action.item) + " · " + item.action.kind + " · " + item.status + "\nRequested by " + item.requester + " · " + item.id;
         block.append(text);
-        if (item.status === "pending") {
+        if (item.status === "pending" && profile.value === "approver" && item.requester !== "sam-approver") {
           const approve = document.createElement("button");
           approve.textContent = "Approve request";
           approve.onclick = async () => {
@@ -169,7 +182,9 @@
     }
 
     async function loadHistory() {
+      const version = viewRevision;
       const data = await request("/api/history?profile=" + profile.value + "&thread=" + thread);
+      if(version !== viewRevision) return;
       if (data.messages.length) transcript.replaceChildren();
       for (const message of data.messages) appendMessage(message.author, message.text);
     }
@@ -177,6 +192,7 @@
     async function send(text) {
       if (busy || !text.trim()) return;
       busy = true;
+      for (const el of [projectSelect,sessions,document.getElementById("new-project")]) el.disabled=true;
       document.querySelector(".welcome")?.remove();
       appendMessage("You", text);
       question.value = "";
@@ -187,7 +203,7 @@
       statusLine.textContent = "Retrieving permitted sources and asking the local model…";
       try {
         const data = await request("/api/chat", {method: "POST", body: JSON.stringify({
-          profile: profile.value, thread, message_id: crypto.randomUUID(), question: text
+          profile: profile.value, project, thread, message_id: crypto.randomUUID(), question: text
         })});
         const message = appendMessage("Agent", data.answer);
         for (const event of data.tools) {
@@ -200,6 +216,7 @@
           message.append(details);
         }
         renderSources(data.sources);
+        await syncWorkspace();
         await refreshRequests();
         statusLine.textContent = "Response complete.";
       } catch (error) {
@@ -207,6 +224,7 @@
         statusLine.textContent = error.message;
       } finally {
         busy = false;
+        for (const el of [projectSelect,sessions,document.getElementById("new-project")]) el.disabled=false;
         document.getElementById("send").disabled = false;
         profile.disabled = false;
         document.getElementById("new-chat").disabled = false;
@@ -214,27 +232,57 @@
     }
 
     document.getElementById("chat-form").onsubmit = event => { event.preventDefault(); send(question.value); };
-    document.querySelectorAll("[data-question]").forEach(button => {
-      button.onclick = () => send(button.dataset.question);
-    });
-    document.getElementById("new-chat").onclick = () => {
-      thread = crypto.randomUUID();
-      localStorage.setItem("agent-thread-" + profile.value, thread);
-      transcript.replaceChildren();
-      statusLine.textContent = "New conversation. The saved response preference is retained.";
+    transcript.onclick = event => {
+      const button = event.target.closest("[data-question]");
+      if (button) send(button.dataset.question);
     };
-    profile.onchange = async () => {
-      statusLine.textContent = "";
-      thread = savedThread();
-      transcript.replaceChildren();
+    let viewRevision = 0;
+    async function syncWorkspace() {
+      const version = viewRevision;
+      const data = await request("/api/workspace?" + new URLSearchParams({profile:profile.value,project}));
+      if(version !== viewRevision) return;
+      projectSelect.replaceChildren(...[...new Set([...data.projects,project])].map(p=>new Option(p,p)));
+      projectSelect.value=project;
+      const chats=data.chats.filter(c=>c.project===project);
+      if(!chats.some(c=>c.thread===thread)) chats.unshift({thread,title:"Current conversation"});
+      sessions.replaceChildren(...chats.map(c=>new Option(c.title,c.thread)));
+      sessions.value=thread;
+      document.getElementById("note").value=data.note;
+    }
+    async function openView() {
+      viewRevision++;
+      transcript.innerHTML=welcome;
       renderSources([]);
-      await refreshRequests();
-      await loadHistory();
+      statusLine.textContent="";
+      await Promise.all([syncWorkspace(),loadHistory(),refreshRequests()]);
+    }
+    function changeProject(name) {
+      project=name;
+      localStorage.setItem("project-"+profile.value,project);
+      thread=savedThread();
+      openView().catch(e=>statusLine.textContent=e.message);
+    }
+    document.getElementById("new-project").onclick=()=>{
+      const name=prompt("Project name")?.trim();
+      if(!name) return;
+      if(!/^[A-Za-z0-9 _.-]{1,60}$/.test(name)) {statusLine.textContent="Use 1–60 letters, numbers, spaces, dots, underscores or hyphens.";return;}
+      changeProject(name);
     };
+    document.getElementById("save-note").onclick=async()=>{
+      try {
+        await request("/api/project-note",{method:"PUT",body:JSON.stringify({profile:profile.value,project,note:document.getElementById("note").value})});
+        statusLine.textContent="Project context saved for this profile.";
+      } catch(e){statusLine.textContent=e.message;}
+    };
+    sessions.onchange=()=>{thread=sessions.value;localStorage.setItem(threadKey(),thread);openView();};
+    projectSelect.onchange=()=>changeProject(projectSelect.value);
+    document.getElementById("new-chat").onclick=()=>{thread=crypto.randomUUID();localStorage.setItem(threadKey(),thread);openView();};
+    profile.onchange=()=>changeProject(localStorage.getItem("project-"+profile.value)||"General");
     request("/api/info").then(data => {
-      document.getElementById("model").textContent = data.model + " · local inference";
+      document.getElementById("model").textContent = data.model + " · " + data.provider;
     }).catch(error => { statusLine.textContent = error.message; });
     refreshRequests().catch(error => { statusLine.textContent = error.message; });
+    syncWorkspace().catch(error => { statusLine.textContent = error.message; });
     loadHistory().catch(error => { statusLine.textContent = error.message; });
   </script>
 </body>

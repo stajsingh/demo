@@ -12,6 +12,14 @@ class Store:
         self.path = path
         with self.connect() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS chats (
+                  tenant TEXT, subject TEXT, thread TEXT, project TEXT, title TEXT, updated REAL,
+                  PRIMARY KEY (tenant,subject,thread));
+                CREATE TABLE IF NOT EXISTS project_notes (
+                  tenant TEXT, subject TEXT, project TEXT, note TEXT,
+                  PRIMARY KEY (tenant,subject,project));
+                CREATE TABLE IF NOT EXISTS observations (
+                  event_id TEXT PRIMARY KEY, workload TEXT, state TEXT, detail TEXT, received REAL);
                 CREATE TABLE IF NOT EXISTS preferences (
                   tenant TEXT, subject TEXT, value TEXT, expires REAL,
                   PRIMARY KEY (tenant, subject));
@@ -63,6 +71,38 @@ class Store:
                              (request_id, principal.tenant)).fetchone()
             if not row or row[0] == principal.subject:
                 raise PermissionError("A different approver in the same tenant is required.")
-            db.execute("UPDATE requests SET status='approved',approver=? WHERE id=?",
+            db.execute("UPDATE requests SET status='approved',approver=? WHERE id=? AND status='pending'",
                        (principal.subject, request_id))
         return {"request_id": request_id, "status": "approved", "action": json.loads(row[1])}
+
+    def register_chat(self, principal, thread, project, title):
+        owner = (principal.tenant, principal.subject, str(thread))
+        with self.connect() as db:
+            db.execute("INSERT INTO chats VALUES (?,?,?,?,?,?) ON CONFLICT(tenant,subject,thread) "
+                       "DO UPDATE SET updated=excluded.updated",
+                       (*owner, project, title[:70], time.time()))
+            row = db.execute("SELECT project FROM chats WHERE tenant=? AND subject=? AND thread=?", owner).fetchone()
+            if row[0] != project:
+                raise ValueError("Open this conversation in its original project.")
+
+    def project_note(self, principal, project):
+        with self.connect() as db:
+            row = db.execute("SELECT note FROM project_notes WHERE tenant=? AND subject=? AND project=?",
+                             (principal.tenant, principal.subject, project)).fetchone()
+        return row[0] if row else ""
+
+    def visible_requests(self, principal):
+        sql = "SELECT id,subject,payload,status,approver FROM requests WHERE tenant=?"
+        args = [principal.tenant]
+        if "approver" not in principal.roles:
+            sql += " AND subject=?"
+            args.append(principal.subject)
+        with self.connect() as db:
+            rows = db.execute(sql + " ORDER BY rowid DESC", args).fetchall()
+        return [dict(id=r[0], requester=r[1], action=json.loads(r[2]), status=r[3], approver=r[4]) for r in rows]
+
+    def save_note(self, principal, project, note):
+        require_safe(note)
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO project_notes VALUES (?,?,?,?)",
+                       (principal.tenant, principal.subject, project, note))

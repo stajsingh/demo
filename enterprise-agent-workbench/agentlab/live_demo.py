@@ -1,4 +1,6 @@
 """Loopback-only interactive demonstration over synthetic identities and documents."""
+from functools import lru_cache
+import time
 import json
 import os
 from pathlib import Path
@@ -24,7 +26,8 @@ from .store import Store
 app = FastAPI(title="Local enterprise agent demonstration")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 TOKEN = secrets.token_urlsafe(32)
-MODEL = os.getenv("DEMO_MODEL", "qwen3:1.7b")
+PROVIDER = os.getenv("DEMO_PROVIDER", "ollama")
+MODEL = os.getenv("DEMO_MODEL", "gpt-5-mini" if PROVIDER == "openai" else "qwen3:1.7b")
 EMBED_MODEL = os.getenv("DEMO_EMBED_MODEL", "nomic-embed-text")
 BASE_URL = "http://127.0.0.1:11434"
 DATA_DIR = Path(os.getenv("DEMO_DATA_DIR", ".demo-state"))
@@ -39,6 +42,7 @@ LOCK = threading.Lock()
 class ChatInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     profile: Literal["employee", "engineer", "approver"]
+    project: str = Field(default="General", min_length=1, max_length=60, pattern=r"^[A-Za-z0-9 _.-]+$")
     thread: uuid.UUID
     message_id: uuid.UUID
     question: str = Field(min_length=1, max_length=3000)
@@ -65,9 +69,14 @@ def index():
                                  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"})
 
 
+@lru_cache(maxsize=1)
+def live_retriever():
+    return Retriever(OllamaEmbeddings(model=EMBED_MODEL, base_url=BASE_URL))
+
+
 @app.get("/api/info")
 def info():
-    return {"model": MODEL, "embedding_model": EMBED_MODEL,
+    return {"provider": PROVIDER, "model": MODEL, "embedding_model": EMBED_MODEL,
             "scope": "Local demo with synthetic profiles and simulated external actions"}
 
 
@@ -84,19 +93,31 @@ def chat(body: ChatInput, request: Request,
     try:
         principal = PROFILES[body.profile]
         memory = store()
-        retriever = Retriever(OllamaEmbeddings(model=EMBED_MODEL, base_url=BASE_URL))
-        model = ChatOllama(model=MODEL, base_url=BASE_URL, temperature=0, reasoning=False,
+        try:
+            memory.register_chat(principal, body.thread, body.project, body.question)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        retriever = live_retriever()
+        if PROVIDER == "openai":
+            from langchain_openai import ChatOpenAI
+            model = ChatOpenAI(model=MODEL, timeout=90, max_retries=1)
+        elif PROVIDER == "ollama":
+            model = ChatOllama(model=MODEL, base_url=BASE_URL, temperature=0, reasoning=False,
                            num_ctx=8192, num_predict=700, client_kwargs={"timeout": 120})
+        else:
+            raise HTTPException(503, "Unknown DEMO_PROVIDER. Choose ollama or openai.")
         with SqliteSaver.from_conn_string(str(DATA_DIR / "checkpoints.db")) as saver:
-            graph = create_chat_agent(principal, retriever, memory, saver, model, str(body.message_id))
+            graph = create_chat_agent(principal, retriever, memory, saver, model, str(body.message_id), memory.project_note(principal, body.project), body.project)
             result = graph.invoke({"messages": [HumanMessage(content=body.question, id=str(body.message_id))]},
                                   {"configurable": {"thread_id": namespace(principal, str(body.thread))},
                                    "recursion_limit": 12})
         return {"answer": sanitize(str(result["messages"][-1].content)),
                 "sources": result["evidence"], "tools": public_tool_events(result["messages"]),
                 "response_style": memory.recall(principal)}
+    except HTTPException:
+        raise
     except Exception as error:
-        raise HTTPException(503, "The local model could not complete this turn. Confirm Ollama is running and both models are downloaded. "
+        raise HTTPException(503, "The agent could not complete this turn. Check the selected provider and local embedding service. "
                             + type(error).__name__) from error
     finally:
         LOCK.release()
@@ -107,16 +128,68 @@ def requests_list(profile: Literal["employee", "engineer", "approver"], request:
                   x_demo_token: Annotated[str | None, Header()] = None):
     authorize(request, x_demo_token)
     principal = PROFILES[profile]
-    query = "SELECT id,subject,payload,status,approver FROM requests WHERE tenant=?"
-    args = [principal.tenant]
-    if "approver" not in principal.roles:
-        query += " AND subject=?"
-        args.append(principal.subject)
+    return {"requests": store().visible_requests(principal), "response_style": store().recall(principal)}
+
+
+Profile = Literal["employee", "engineer", "approver"]
+
+
+@app.get("/api/workspace")
+def workspace(profile: Profile, project: str, request: Request, x_demo_token: Annotated[str | None, Header()] = None):
+    authorize(request, x_demo_token)
+    user = PROFILES[profile]
+    data = store()
+    with data.connect() as db:
+        rows = db.execute("SELECT thread,title,project FROM chats WHERE tenant=? AND subject=? ORDER BY updated DESC",
+                          (user.tenant, user.subject)).fetchall()
+        projects = db.execute("SELECT project FROM project_notes WHERE tenant=? AND subject=?",
+                              (user.tenant,user.subject)).fetchall()
+    return {"chats": [dict(thread=r[0],title=r[1],project=r[2]) for r in rows],
+            "projects": sorted({r[2] for r in rows} | {r[0] for r in projects} | {"General"}),
+            "note": data.project_note(user, project)}
+
+
+class Note(BaseModel):
+    profile: Profile
+    project: str = Field(min_length=1,max_length=60,pattern=r"^[A-Za-z0-9 _.-]+$")
+    note: str = Field(max_length=600)
+
+
+@app.put("/api/project-note")
+def save_note(body: Note, request: Request, x_demo_token: Annotated[str | None, Header()] = None):
+    authorize(request, x_demo_token)
+    try:
+        require_safe(body.note)
+    except ValueError as error:
+        raise HTTPException(422,str(error)) from error
+    user = PROFILES[body.profile]
+    store().save_note(user,body.project,body.note)
+    return {"saved": True}
+
+
+class Observation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event_id: uuid.UUID
+    workload: Literal["demo-api", "production-api"]
+    state: Literal["healthy", "rotation_due", "issuance_failed"]
+    detail: str = Field(min_length=1,max_length=240)
+
+
+@app.post("/api/hooks/svid")
+def observe(body: Observation, authorization: Annotated[str | None, Header()] = None):
+    key = os.getenv("DEMO_HOOK_TOKEN")
+    if not key or not secrets.compare_digest(authorization or "", "Bearer " + key):
+        raise HTTPException(403, "A configured hook credential is required.")
+    try:
+        require_safe(body.detail)
+    except ValueError as error:
+        raise HTTPException(422,str(error)) from error
+    fields = (str(body.event_id),body.workload,body.state,body.detail)
     with store().connect() as db:
-        rows = db.execute(query, args).fetchall()
-    return {"requests": [{"id": r[0], "requester": r[1], "action": json.loads(r[2]),
-                          "status": r[3], "approver": r[4]} for r in rows],
-            "response_style": store().recall(principal)}
+        db.execute("INSERT OR IGNORE INTO observations VALUES (?,?,?,?,?)", (*fields,time.time()))
+        if db.execute("SELECT event_id,workload,state,detail FROM observations WHERE event_id=?",fields[:1]).fetchone() != fields:
+            raise HTTPException(409,"This event ID already identifies a different observation.")
+    return {"recorded": True}
 
 
 @app.get("/api/history")
@@ -145,6 +218,15 @@ def approve(request_id: str, profile: Literal["employee", "engineer", "approver"
 
 def main():
     import uvicorn
+    if not os.getenv("DEMO_HOOK_TOKEN"):
+        DATA_DIR.mkdir(exist_ok=True, parents=True)
+        credential = DATA_DIR / "hook-token"
+        try:
+            with os.fdopen(os.open(credential, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+                f.write(secrets.token_urlsafe(32))
+        except FileExistsError:
+            pass
+        os.environ["DEMO_HOOK_TOKEN"] = credential.read_text().strip()
     uvicorn.run(app, host="127.0.0.1", port=8001)
 
 
