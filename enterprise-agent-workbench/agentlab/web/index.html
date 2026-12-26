@@ -43,6 +43,10 @@
     .request { border-top: 1px solid #e3e9eb; padding: 12px 0; font-size: 13px; line-height: 1.6; }
     .request button { margin-top: 8px; }
     .error { color: #a53636; }
+    #audit { width:min(850px,92vw); max-height:82vh; padding:24px; border:1px solid #bdd0d4; border-radius:12px; color:inherit; }
+    #audit::backdrop { background:#17334566; } .audit-title {display:flex;align-items:center;justify-content:space-between}
+    #audit-records article {border-top:1px solid #d4e0e0;padding:14px 0} #audit-records p {margin:5px 0;overflow-wrap:anywhere}
+    #audit-records pre {line-height:1.4} #audit-refresh {margin:12px 0;}
     @media(max-width: 850px) { main { grid-template-columns: 1fr; } header { align-items: start; flex-direction: column; } .chat { min-height: 600px; } }
   </style>
 </head>
@@ -58,11 +62,12 @@
         <select id="profile">
           <option value="engineer">Jordan · engineer</option>
           <option value="employee">Alex · employee</option>
-          <option value="approver">Sam · approver</option>
+          <option value="approver">Sam · approver / audit admin</option>
         </select>
         <label for="project">Project</label><select id="project"></select>
         <button id="new-project" type="button">New project</button>
         <label for="sessions">Conversation</label><select id="sessions"></select>
+        <button hidden id="audit-open" type="button">Admin activity</button>
         <button id="new-chat" type="button">New chat</button>
       </div>
       <div id="conversation">
@@ -85,6 +90,10 @@
       <section class="panel"><h2>Change requests</h2><p class="muted">External actions are simulated. Switch to Sam to approve another profile's request.</p><div id="requests"></div></section>
     </aside>
   </main>
+  <dialog id="audit"><div class="audit-title"><h2>Agent activity</h2><button id="audit-close">Close</button></div>
+    <p class="muted">Local delegation records · Sam, audit reader</p>
+    <button id="audit-refresh">Refresh</button><div id="audit-records"></div><button id="audit-more">Older events</button>
+  </dialog>
   <script>
     const demoToken = "__DEMO_TOKEN__";
     const profile = document.getElementById("profile");
@@ -132,6 +141,14 @@
       transcript.append(block);
       transcript.scrollTop = transcript.scrollHeight;
       return block;
+    }
+
+    function appendReceipt(message,data) {
+        const receipt = document.createElement("details"), heading=document.createElement("summary"), identity=document.createElement("pre");
+        heading.textContent="Agent identity and actions";
+        identity.textContent=data.actor.agent+"\nOn behalf of "+data.actor.human;
+        for(const r of data.receipts) identity.textContent+="\n"+r.operation+" · "+r.workload+" · "+r.outcome;
+        receipt.append(heading,identity);message.append(receipt);
     }
 
     function renderSources(sources) {
@@ -186,7 +203,10 @@
       const data = await request("/api/history?profile=" + profile.value + "&thread=" + thread);
       if(version !== viewRevision) return;
       if (data.messages.length) transcript.replaceChildren();
-      for (const message of data.messages) appendMessage(message.author, message.text);
+      for (const message of data.messages) {
+        const block=appendMessage(message.author, message.text);
+        if(message.actor) appendReceipt(block,message);
+      }
     }
 
     async function send(text) {
@@ -205,7 +225,8 @@
         const data = await request("/api/chat", {method: "POST", body: JSON.stringify({
           profile: profile.value, project, thread, message_id: crypto.randomUUID(), question: text
         })});
-        const message = appendMessage("Agent", data.answer);
+        const message = appendMessage("Identity assistant · for " + data.actor.human, data.answer);
+        appendReceipt(message,data);
         for (const event of data.tools) {
           const details = document.createElement("details");
           const title = document.createElement("summary");
@@ -236,6 +257,38 @@
       const button = event.target.closest("[data-question]");
       if (button) send(button.dataset.question);
     };
+    const audit = document.getElementById("audit");
+    const records = document.getElementById("audit-records");
+    let cursor = null;
+    async function readAudit(older=false) {
+      const data = await request("/api/activity?" + new URLSearchParams({profile:profile.value,...(older && cursor ? {before:cursor} : {})}));
+      if (!older) records.replaceChildren();
+      for (const entry of data.events) {
+        const card = document.createElement("article");
+        const title = document.createElement("strong");
+        title.textContent = entry.operation + " · " + entry.outcome + (entry.workload ? " · " + entry.workload : "");
+        const summary = document.createElement("p");
+        summary.textContent = new Date(entry.occurred*1000).toLocaleString() + " · " + entry.project + (entry.agent ? " · On behalf of " : " · Approved by ") + entry.human;
+        const agent = document.createElement("p");
+        agent.textContent = entry.agent || "Direct human action";
+        const detail = document.createElement("pre");
+        const data = entry.details;
+        if ("before" in data) detail.textContent="Registered before: " + data.before + "\nInventory selector: " + data.observed_selector + "\nReadback: " + data.after;
+        else detail.textContent=data.reason || (data.request_id ? "Request: "+data.request_id+" · Requested by "+data.requester : "") || (data.model_tools?.length ? data.model_tools.join(", ") : "");
+        const ids=document.createElement("details"), label=document.createElement("summary"), values=document.createElement("pre");
+        label.textContent="Correlation IDs"; values.textContent="Delegation: "+entry.delegation+"\nConversation: "+entry.thread+"\nTurn: "+entry.turn;
+        if (data.expires) values.textContent+="\nDelegation expires: "+new Date(data.expires*1000).toLocaleString()+"\nGranted scopes: "+(data.scopes.join(", ")||"none");
+        ids.append(label,values);card.append(title,summary,agent);if(detail.textContent)card.append(detail);if(entry.delegation)card.append(ids);records.append(card);
+        cursor=entry.id;
+      }
+      if(!records.children.length) records.textContent="No activity recorded yet.";
+      document.getElementById("audit-more").hidden=data.events.length<50;
+    }
+    function showAudit(older=false){readAudit(older).catch(e=>records.textContent=e.message);}
+    document.getElementById("audit-open").onclick=()=>{audit.showModal();showAudit();};
+    document.getElementById("audit-close").onclick=()=>audit.close();
+    document.getElementById("audit-refresh").onclick=()=>showAudit();
+    document.getElementById("audit-more").onclick=()=>showAudit(true);
     let viewRevision = 0;
     async function syncWorkspace() {
       const version = viewRevision;
@@ -251,6 +304,7 @@
     }
     async function openView() {
       viewRevision++;
+      document.getElementById("audit-open").hidden=profile.value!=="approver";
       transcript.innerHTML=welcome;
       renderSources([]);
       statusLine.textContent="";

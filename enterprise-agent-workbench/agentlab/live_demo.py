@@ -22,6 +22,7 @@ from .graph import namespace
 from .retrieval import Retriever
 from .security import Principal, allowed, require_safe, sanitize
 from .store import Store
+from .registration import Delegation, record
 
 app = FastAPI(title="Local enterprise agent demonstration")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
@@ -34,7 +35,7 @@ DATA_DIR = Path(os.getenv("DEMO_DATA_DIR", ".demo-state"))
 PROFILES = {
     "employee": Principal("demo", "alex-employee", ("employee",)),
     "engineer": Principal("demo", "jordan-engineer", ("employee", "engineer")),
-    "approver": Principal("demo", "sam-approver", ("employee", "approver")),
+    "approver": Principal("demo", "sam-approver", ("employee", "approver", "audit_reader")),
 }
 LOCK = threading.Lock()
 
@@ -52,7 +53,7 @@ def authorize(request: Request, token: str | None):
     if not token or not secrets.compare_digest(token, TOKEN):
         raise HTTPException(403, "Open the local demo page first.")
     origin = request.headers.get("origin")
-    if origin and origin not in {"http://127.0.0.1:8001", "http://localhost:8001", "http://testserver"}:
+    if origin and origin != str(request.base_url).rstrip("/"):
         raise HTTPException(403, "The demo accepts same-origin requests only.")
 
 
@@ -97,6 +98,13 @@ def chat(body: ChatInput, request: Request,
             memory.register_chat(principal, body.thread, body.project, body.question)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
+        key = (principal.tenant, principal.subject, str(body.thread), str(body.message_id))
+        with memory.connect() as db:
+            cached = db.execute("SELECT question,response FROM turn_receipts WHERE tenant=? AND human=? AND thread=? AND turn=?", key).fetchone()
+        if cached:
+            if cached[0] != body.question:
+                raise HTTPException(409, "Turn ID already used for a different message.")
+            return json.loads(cached[1])
         retriever = live_retriever()
         if PROVIDER == "openai":
             from langchain_openai import ChatOpenAI
@@ -106,14 +114,22 @@ def chat(body: ChatInput, request: Request,
                            num_ctx=8192, num_predict=700, client_kwargs={"timeout": 120})
         else:
             raise HTTPException(503, "Unknown DEMO_PROVIDER. Choose ollama or openai.")
+        delegation = Delegation.issue(principal,body.project,str(body.thread),str(body.message_id))
         with SqliteSaver.from_conn_string(str(DATA_DIR / "checkpoints.db")) as saver:
-            graph = create_chat_agent(principal, retriever, memory, saver, model, str(body.message_id), memory.project_note(principal, body.project), body.project)
+            graph = create_chat_agent(principal, retriever, memory, saver, model, str(body.message_id), memory.project_note(principal, body.project), body.project, delegation)
             result = graph.invoke({"messages": [HumanMessage(content=body.question, id=str(body.message_id))]},
                                   {"configurable": {"thread_id": namespace(principal, str(body.thread))},
                                    "recursion_limit": 12})
-        return {"answer": sanitize(str(result["messages"][-1].content)),
+        events = public_tool_events(result["messages"])
+        with memory.connect() as db:
+            receipts = db.execute("SELECT operation,outcome,workload FROM activity WHERE tenant=? AND human=? AND thread=? AND turn=? ORDER BY id",
+                                  (principal.tenant,principal.subject,str(body.thread),str(body.message_id))).fetchall()
+            record(db,delegation.claims(),"chat.response","","completed",{"model_tools":[e["tool"] for e in events]})
+            response = {"actor": {"agent":delegation.agent,"human":principal.subject}, "receipts":[dict(operation=r[0],outcome=r[1],workload=r[2]) for r in receipts], "answer": sanitize(str(result["messages"][-1].content)),
                 "sources": result["evidence"], "tools": public_tool_events(result["messages"]),
                 "response_style": memory.recall(principal)}
+            db.execute("INSERT INTO turn_receipts VALUES (?,?,?,?,?,?)", (*key,body.question,json.dumps(response)))
+        return response
     except HTTPException:
         raise
     except Exception as error:
@@ -132,6 +148,21 @@ def requests_list(profile: Literal["employee", "engineer", "approver"], request:
 
 
 Profile = Literal["employee", "engineer", "approver"]
+
+
+@app.get("/api/activity")
+def activity(profile: Profile, request: Request, before: int | None = None,
+             x_demo_token: Annotated[str | None, Header()] = None):
+    authorize(request, x_demo_token)
+    viewer = PROFILES[profile]
+    if "audit_reader" not in viewer.roles:
+        raise HTTPException(403, "Audit reader role required.")
+    import sqlite3
+    with store().connect() as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT * FROM activity WHERE tenant=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 50",
+                          (viewer.tenant,before,before)).fetchall()
+    return {"events":[{**dict(row),"details":json.loads(row["details"])} for row in rows]}
 
 
 @app.get("/api/workspace")
@@ -201,9 +232,24 @@ def history(profile: Literal["employee", "engineer", "approver"], thread: uuid.U
     with SqliteSaver.from_conn_string(str(DATA_DIR / "checkpoints.db")) as saver:
         saved = saver.get_tuple(config)
     messages = saved.checkpoint["channel_values"].get("messages", []) if saved else []
-    return {"messages": [{"author": "You" if isinstance(m, HumanMessage) else "Agent",
-                          "text": sanitize(str(m.content))}
-                         for m in messages if isinstance(m, (AIMessage, HumanMessage)) and m.content]}
+    user = PROFILES[profile]
+    with store().connect() as db:
+        receipts = {turn:json.loads(data) for turn,data in db.execute(
+            "SELECT turn,response FROM turn_receipts WHERE tenant=? AND human=? AND thread=?",
+            (user.tenant,user.subject,str(thread)))}
+    transcript = []
+    turn = None
+    for message in messages:
+        if isinstance(message,HumanMessage):
+            turn = receipts.get(message.id)
+            transcript.append({"author":"You","text":sanitize(str(message.content))})
+        elif isinstance(message,AIMessage) and message.content:
+            entry = {"author":"Agent","text":sanitize(str(message.content))}
+            if turn and entry["text"] == turn["answer"]:
+                entry.update(author="Identity assistant · for " + user.subject,
+                             actor=turn["actor"],receipts=turn["receipts"])
+            transcript.append(entry)
+    return {"messages":transcript}
 
 
 @app.post("/api/requests/{request_id}/approve")

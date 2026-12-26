@@ -84,3 +84,11 @@ The implementation uses original code and synthetic data. The supplied [Persiste
 For an optional OpenAI API model, install `langchain-openai>=1,<2` in the virtual environment. Configure `OPENAI_API_KEY` outside the repository, stop the existing server, then run `DEMO_PROVIDER=openai DEMO_MODEL=gpt-5-mini bash scripts/start-demo.sh`. This sends chat context to the API; embeddings stay local. The default uses Ollama for both. A ChatGPT desktop sign-in and an API credential are separate.
 
 This is a single-user, loopback demonstration with selectable synthetic identities. Keep it local. The webhook credential is created in the ignored state directory with owner-only permissions, or you can supply DEMO_HOOK_TOKEN. Model status summaries are snapshots at the time of each turn. Real deployments need verified user sessions, tenant-aware event publishers, managed secret storage and an execution service.
+
+## Walk through a delegated registration repair
+
+Select Jordan and ask **Check the current certificate status for demo-api**, then **Fix registration entry**. The local registration service compares the stored Kubernetes service-account selector with its inventory fixture, writes the correction and reads the row back in the same transaction as the audit record. Repeating the command reports that the entry already matches. A production workload and an employee profile are outside the repair scope. Certificate issuance is a separate observation from the webhook.
+
+Expand **Agent identity and actions** on the reply. Switch to **Sam · approver / audit admin** and open **Admin activity**. The ledger records the human subject, session-specific agent URI, delegation ID and expiry, action, workload, policy outcome, before and after values, and chat correlation IDs. Direct human approvals are labeled separately. No bearer token is displayed. Historical events start when this version is installed.
+
+The local issuer signs five-minute ES256 delegation JWTs with a process-local key. The registration service verifies the audience and signature and enforces role-derived scopes and the development-environment restriction. The identities and selectors are fixtures. The demo writes to SQLite; it does not connect to a SPIRE server, attest a human login, issue an X.509 SVID, or contact an OPA deployment.

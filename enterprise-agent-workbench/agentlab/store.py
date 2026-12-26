@@ -11,6 +11,8 @@ class Store:
     def __init__(self, path: str):
         self.path = path
         with self.connect() as db:
+            from .registration import SCHEMA
+            db.executescript(SCHEMA)
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS chats (
                   tenant TEXT, subject TEXT, thread TEXT, project TEXT, title TEXT, updated REAL,
@@ -71,8 +73,14 @@ class Store:
                              (request_id, principal.tenant)).fetchone()
             if not row or row[0] == principal.subject:
                 raise PermissionError("A different approver in the same tenant is required.")
-            db.execute("UPDATE requests SET status='approved',approver=? WHERE id=? AND status='pending'",
-                       (principal.subject, request_id))
+            changed = db.execute("UPDATE requests SET status='approved',approver=? WHERE id=? AND status='pending'",
+                                 (principal.subject, request_id)).rowcount
+            if changed:
+                action = json.loads(row[1])
+                db.execute("INSERT INTO activity(tenant,human,agent,delegation,project,thread,turn,operation,workload,outcome,details,occurred) "
+                           "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (principal.tenant,principal.subject,"","","","","","request.approve",action.get("workload",action.get("item","")),
+                            "approved",json.dumps({"request_id":request_id,"requester":row[0]}),time.time()))
         return {"request_id": request_id, "status": "approved", "action": json.loads(row[1])}
 
     def register_chat(self, principal, thread, project, title):
